@@ -39,6 +39,33 @@ if it is outside PATH. New projects receive the [agent skill](src/researchkit/sk
 and an AGENTS.md if absent. Existing instructions are preserved.
 Agents without skill discovery can read `rkit guide`.
 
+## Trace an idea to its evidence
+
+Ask the agent, “Which references support this idea, what might invalidate it,
+and can we test it with the data we have?” New references live in the visible
+`references/` directory of each research workspace. Each JSON record points
+to a source. It does not download the source itself.
+
+For example, suppose a local data dictionary documents a closure flag.
+
+```sh
+rkit reference "Shop data dictionary" --kind documentation --source docs/shop.md --locator "Calendar fields" --tag sales --tag coverage --note "The open flag describes March only."
+rkit idea "Closures explain the decline" --from REF-001 --tag sales --why "REF-001 lets us distinguish closures from zero sales on open days." --feasibility "March has opening flags. Confirm February coverage before comparing matched days."
+rkit refs --tag sales --tag coverage
+rkit show IDEA-001
+rkit show REF-001
+```
+
+Use `rkit paper` for academic sources with `--read abstract|full|code`.
+Repeat `--from` for multiple sources. Use `rkit tag PAPER-001 sales coverage`
+to tag existing records. Tag filters match all requested tags, ignoring case.
+Showing an idea expands its sources. Showing a reference lists the ideas
+using it. A study snapshots the rationale, feasibility assessment and source IDs
+when created. These are recorded judgments, not automated proof of feasibility.
+
+Existing papers under `.researchkit/notes/` remain searchable in place. Use
+`rkit guide` for updated agent instructions in older workspaces.
+
 ## How the tools work together
 
 ResearchKit links papers, ideas, study plans and conclusions. DataScienceKit
@@ -48,8 +75,9 @@ Both use the research workspace's Git repository.
 ```text
 .researchkit/
   project.json
-  notes/                  Papers and hypotheses
+  notes/                  Hypotheses, rationale and feasibility
   outcomes/               Findings and next actions per study
+references/               Source records, tags and precise citations
 studies/
   STUDY-001/
     spec.json             Research idea and comparison protocol

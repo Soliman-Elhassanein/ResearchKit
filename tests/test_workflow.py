@@ -255,3 +255,78 @@ class ResearchWorkflow(unittest.TestCase):
         self.assertIn("not a completed", msg)
         self.finish("STUDY-001")
         self.run_cli("experiment", "STUDY-001", "Later", error=True)
+
+    def test_evidence_and_feasibility(self):
+        self.start()
+        ref = self.run_cli(
+            "reference",
+            "Dictionary",
+            "--kind",
+            "documentation",
+            "--source",
+            "docs/data.md",
+            "--locator",
+            "Table 4",
+            "--note",
+            "Units are minutes",
+            "--tag",
+            "Delivery",
+            "--tag",
+            "units",
+        )
+        self.assertTrue(Path("references/REF-001.json").is_file())
+        self.run_cli("tag", "PAPER-001", "delivery")
+        hits = json.loads(
+            self.run_cli("refs", "--tag", "#DELIVERY", "--tag", "units", "--json")
+        )
+        self.assertEqual(list(hits), [ref])
+        idea = self.run_cli(
+            "idea",
+            "Compare medians",
+            "--from",
+            ref,
+            "--from",
+            "PAPER-001",
+            "--why",
+            "Same units",
+            "--feasibility",
+            "Need matched days",
+            "--tag",
+            "delivery",
+        )
+        detail = json.loads(self.run_cli("show", idea))
+        self.assertEqual(detail["linked"][ref]["locator"], "Table 4")
+        self.assertEqual(detail["tags"], ["delivery"])
+        self.assertEqual(json.loads(self.run_cli("show", ref))["used_by"], [idea])
+        self.run_cli("study", idea, "--kind", "eda", "--preprocessing", "none")
+        plan = json.loads(self.run_cli("show", "STUDY-001"))["plan"]
+        self.assertEqual(
+            plan["reasoning"],
+            {
+                "sources": [ref, "PAPER-001"],
+                "why": "Same units",
+                "feasibility": "Need matched days",
+            },
+        )
+
+    def test_legacy_papers_keep_links_and_numbers(self):
+        self.start()
+        legacy = Path(".researchkit/notes/PAPER-001.json")
+        Path("references/PAPER-001.json").rename(legacy)
+        data = json.loads(legacy.read_text())
+        del data["tags"]
+        legacy.write_text(json.dumps(data))
+        self.run_cli("tag", "PAPER-001", "Cost", "cost")
+        self.assertEqual(
+            json.loads(self.run_cli("refs", "--tag", "COST", "--json"))["PAPER-001"][
+                "used_by"
+            ],
+            ["IDEA-001"],
+        )
+        self.assertEqual(
+            self.run_cli(
+                "paper", "Second", "--source", "second.md", "--note", "fixture"
+            ),
+            "PAPER-002",
+        )
+        self.assertTrue(legacy.exists())

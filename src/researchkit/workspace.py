@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import re
 import shutil
 import subprocess
 import tempfile
@@ -47,6 +48,7 @@ def initialize(root, objective, metric, direction, protocol):
         ["git", "rev-parse", "--show-toplevel"], cwd=root, capture_output=True
     ).returncode:
         subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
+    (root / "references").mkdir(exist_ok=True)
     skill.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(__file__).parent / "skills/rkit-research/SKILL.md", skill)
     agents = root / "AGENTS.md"
@@ -101,7 +103,15 @@ class Lab:
         self.root = root
         self.meta = root / ".researchkit"
         self.project = read(self.meta / "project.json")
-        self.notes = {p.stem: read(p) for p in sorted(self.meta.glob("notes/*.json"))}
+        # Earlier releases stored papers beside ideas. Resolve both without migrating files.
+        self.paths = {p.stem: p for p in sorted(self.meta.glob("notes/*.json"))}
+        for path in sorted((root / "references").glob("*.json")):
+            if not re.fullmatch(r"(REF|PAPER)-[0-9]+", path.stem):
+                continue
+            if path.stem in self.paths:
+                raise ValueError(f"Duplicate reference ID {path.stem}")
+            self.paths[path.stem] = path
+        self.notes = {name: read(path) for name, path in self.paths.items()}
         self.plans = {
             p.parent.name: read(p)
             for p in sorted(root.glob("experiments/EXP-*/spec.json"))
@@ -118,10 +128,43 @@ class Lab:
 
     def note(self, prefix, **values):
         name = next_id(prefix, self.notes)
-        write(
-            self.meta / "notes" / f"{name}.json", dict(id=name, created=now(), **values)
-        )
+        folder = self.meta / "notes" if prefix == "IDEA" else self.root / "references"
+        write(folder / f"{name}.json", dict(id=name, created=now(), **values))
         return name
+
+    def tag(self, name, tags):
+        if name not in self.notes:
+            raise ValueError(f"Unknown reference or idea {name}")
+        path = self.paths[name]
+        note = self.notes[name]
+        note["tags"] = sorted(set(note.get("tags", [])) | set(tags))
+        with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+            replacement = Path(tmp) / path.name
+            write(replacement, note)
+            replacement.replace(path)
+        return note
+
+    def describe(self, name):
+        if name not in self.notes:
+            return {"plan": self.plans[name], "outcome": self.outcomes.get(name)}
+        note = self.notes[name]
+        linked = {
+            key: self.notes.get(key)
+            or self.outcomes.get(key)
+            or self.plans.get(key)
+            or {"missing": True}
+            for key in note.get("sources", [])
+        }
+        used_by = [
+            key for key, item in self.notes.items() if name in item.get("sources", [])
+        ]
+        used_by.extend(key for key, item in self.plans.items() if item["idea"] == name)
+        return dict(
+            note,
+            path=str(self.paths[name].relative_to(self.root)),
+            linked=linked,
+            used_by=used_by,
+        )
 
     def directory(self, name):
         if name not in self.plans:
@@ -156,6 +199,10 @@ class Lab:
                     created=now(),
                     idea=idea,
                     hypothesis=hypothesis,
+                    reasoning={
+                        key: self.notes[idea].get(key)
+                        for key in ("sources", "why", "feasibility")
+                    },
                     kind=kind,
                     study=study,
                     baseline=baseline,

@@ -13,11 +13,15 @@ def text(value):
     return value.strip()
 
 
+def tag(value):
+    return text(value.strip().lstrip("#")).casefold()
+
+
 def parser():
     p = argparse.ArgumentParser(
         prog="rkit", description="Coordinate research across DataScienceKit studies."
     )
-    p.add_argument("--version", action="version", version="rkit 0.2.0")
+    p.add_argument("--version", action="version", version="rkit 0.3.0")
     commands = p.add_subparsers(dest="command", required=True)
     commands.add_parser(
         "guide",
@@ -30,21 +34,55 @@ def parser():
     init.add_argument("--metric", type=text)
     init.add_argument("--direction", choices=["min", "max"])
     init.add_argument("--protocol", required=True, type=text)
-    paper = commands.add_parser("paper", help="Record a source and its relevance")
-    paper.add_argument("title", type=text)
-    paper.add_argument("--source", required=True, type=text)
-    paper.add_argument("--note", required=True, type=text)
-    paper.add_argument(
-        "--read", choices=["abstract", "full", "code"], default="abstract"
+    for command, help_text in (
+        ("paper", "Record a paper"),
+        ("reference", "Record documentation, data, code or another source"),
+    ):
+        ref = commands.add_parser(command, help=help_text)
+        ref.add_argument("title", type=text)
+        ref.add_argument(
+            "--source", type=text, required=True, help="URL, DOI or file path"
+        )
+        ref.add_argument(
+            "--note", type=text, required=True, help="Claim, context and limitations"
+        )
+        ref.add_argument(
+            "--locator", type=text, help="Page, table, section or code revision"
+        )
+        ref.add_argument("--tag", action="append", type=tag, default=[])
+        if command == "paper":
+            ref.add_argument(
+                "--read", choices=["abstract", "full", "code"], default="abstract"
+            )
+        else:
+            ref.add_argument("--kind", type=text, default="other")
+    refs = commands.add_parser(
+        "refs", help="List references matching all supplied tags"
     )
+    refs.add_argument("--tag", action="append", type=tag, default=[])
+    refs.add_argument("--json", action="store_true")
+    tagging = commands.add_parser(
+        "tag", help="Add tags to an existing reference or idea"
+    )
+    tagging.add_argument("id")
+    tagging.add_argument("tags", type=tag, nargs="+")
     idea = commands.add_parser("idea", help="Propose a testable hypothesis")
     idea.add_argument("hypothesis", type=text)
+    idea.add_argument(
+        "--why", type=text, help="How the evidence motivates this hypothesis"
+    )
+    idea.add_argument(
+        "--feasibility",
+        type=text,
+        help="Available inputs, cost, constraints and first test",
+    )
+    idea.add_argument("--tag", action="append", type=tag, default=[])
     idea.add_argument(
         "--from",
         action="append",
         dest="sources",
         default=[],
-        help="Paper, idea or study ID, repeat as needed",
+        help="Reference, paper, idea or study ID, repeat as needed",
     )
     study = commands.add_parser(
         "study", help="Create an isolated dskit study from an idea"
@@ -84,7 +122,9 @@ def parser():
         "status", help="Resume the research question, ideas and outcomes"
     )
     status.add_argument("--json", action="store_true")
-    show = commands.add_parser("show", help="Inspect any paper, idea or study by ID")
+    show = commands.add_parser(
+        "show", help="Inspect any reference, idea or study by ID"
+    )
     show.add_argument("id")
     return p
 
@@ -100,19 +140,47 @@ def dispatch(args):
         )
         return "Research workspace ready. Add an idea with rkit idea."
     lab = Lab(locate())
-    if args.command == "paper":
+    if args.command in ("paper", "reference"):
+        paper = args.command == "paper"
+        fields = {"kind": "paper", "read": args.read} if paper else {"kind": args.kind}
         return lab.note(
-            "PAPER",
+            "PAPER" if paper else "REF",
             title=args.title,
             source=args.source,
             note=args.note,
-            read=args.read,
+            locator=args.locator,
+            tags=sorted(set(args.tag)),
+            **fields,
+        )
+    if args.command == "tag":
+        return lab.tag(args.id, args.tags)
+    if args.command == "refs":
+        matches = {
+            name: lab.describe(name)
+            for name, note in lab.notes.items()
+            if "title" in note and set(args.tag).issubset(note.get("tags", []))
+        }
+        if args.json:
+            return matches
+        return (
+            "\n".join(
+                f"{name}  {note['title']}  {note['source']}  {' '.join('#' + t for t in note.get('tags', []))}".rstrip()
+                for name, note in matches.items()
+            )
+            or "No matching references."
         )
     if args.command == "idea":
         for source in args.sources:
             if source not in lab.notes and source not in lab.plans:
                 raise ValueError(f"Unknown source {source}")
-        return lab.note("IDEA", hypothesis=args.hypothesis, sources=args.sources)
+        return lab.note(
+            "IDEA",
+            hypothesis=args.hypothesis,
+            sources=list(dict.fromkeys(args.sources)),
+            why=args.why,
+            feasibility=args.feasibility,
+            tags=sorted(set(args.tag)),
+        )
     if args.command == "experiment":
         return str(lab.experiment(args.study, args.title))
     if args.command == "study":
@@ -128,9 +196,7 @@ def dispatch(args):
         delta = score - base
         return f"{lab.project['metric']} ({lab.project['direction']}) {args.baseline} {base:g} → {args.candidate} {score:g} | delta {delta:+g}"
     if args.command == "show":
-        if args.id in lab.notes:
-            return lab.notes[args.id]
-        return dict(plan=lab.plans[args.id], outcome=lab.outcomes.get(args.id))
+        return lab.describe(args.id)
     if args.json:
         return dict(
             project=lab.project,
