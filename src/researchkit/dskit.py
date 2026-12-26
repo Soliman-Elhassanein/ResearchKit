@@ -47,7 +47,15 @@ def inspect(folder, kind, study=None):
     return status
 
 
-def verify(folder, spec):
-    inspect(folder, spec["kind"], spec["study"])
+def verify(folder, spec, trial=None):
+    status = inspect(folder, spec["kind"], spec["study"])
     if call(folder, "validate", "--final", structured=True).get("valid") is not True:
         raise ValueError("DataScienceKit validation failed")
+    if trial:
+        # The CLI reports counts, not individual trial states. Read its public registry.
+        registry = Path(status["continuity"]["experiment_registry"])
+        for line in registry.read_text(encoding="utf-8").splitlines():
+            cells = [part.strip() for part in line.strip("|").split("|")]
+            if len(cells) > 1 and cells[0] == trial and cells[1].lower() == "completed":
+                return
+        raise ValueError(f"{trial} is not a completed DataScienceKit experiment")

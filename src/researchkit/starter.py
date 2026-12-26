@@ -11,7 +11,7 @@ def evaluate(config):
 
 
 if __name__ == "__main__":
-    spec = json.loads(Path("spec.json").read_text())
+    spec = json.loads(Path("../../spec.json").read_text())
     result = evaluate(json.loads(Path("config.json").read_text()))
     result["metric"] = spec["project"]["metric"]
     Path("results.json").write_text(

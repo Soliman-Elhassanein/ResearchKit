@@ -17,7 +17,7 @@ def parser():
     p = argparse.ArgumentParser(
         prog="rkit", description="Coordinate research across DataScienceKit studies."
     )
-    p.add_argument("--version", action="version", version="rkit 0.1.0")
+    p.add_argument("--version", action="version", version="rkit 0.2.0")
     commands = p.add_subparsers(dest="command", required=True)
     commands.add_parser(
         "guide",
@@ -44,22 +44,30 @@ def parser():
         action="append",
         dest="sources",
         default=[],
-        help="Paper, idea or experiment ID, repeat as needed",
+        help="Paper, idea or study ID, repeat as needed",
     )
-    exp = commands.add_parser(
-        "experiment", help="Create an isolated dskit study from an idea"
+    study = commands.add_parser(
+        "study", help="Create an isolated dskit study from an idea"
     )
-    exp.add_argument("idea")
-    exp.add_argument(
+    study.add_argument("idea")
+    study.add_argument(
         "--kind", choices=["eda", "statistical", "predictive", "full"], required=True
     )
-    exp.add_argument("--preprocessing", type=text, required=True)
-    exp.add_argument("--baseline")
+    study.add_argument("--preprocessing", type=text, required=True)
+    study.add_argument("--baseline")
+    experiment = commands.add_parser(
+        "experiment", help="Start another DataScienceKit trial within an open study"
+    )
+    experiment.add_argument("study")
+    experiment.add_argument("title", type=text)
     finish = commands.add_parser(
         "finish",
         help="Record a finding after dskit validation, or preserve a failed attempt",
     )
-    finish.add_argument("experiment")
+    finish.add_argument("study")
+    finish.add_argument(
+        "--result", help="Study-local EXP ID supplying the reported score"
+    )
     finish.add_argument(
         "--decision",
         choices=["supported", "unsupported", "inconclusive", "failed"],
@@ -76,9 +84,7 @@ def parser():
         "status", help="Resume the research question, ideas and outcomes"
     )
     status.add_argument("--json", action="store_true")
-    show = commands.add_parser(
-        "show", help="Inspect any paper, idea or experiment by ID"
-    )
+    show = commands.add_parser("show", help="Inspect any paper, idea or study by ID")
     show.add_argument("id")
     return p
 
@@ -108,10 +114,14 @@ def dispatch(args):
                 raise ValueError(f"Unknown source {source}")
         return lab.note("IDEA", hypothesis=args.hypothesis, sources=args.sources)
     if args.command == "experiment":
-        name = lab.experiment(args.idea, args.kind, args.preprocessing, args.baseline)
-        return f"{name} ready. Run dskit context in {lab.root / 'experiments' / name}"
+        return str(lab.experiment(args.study, args.title))
+    if args.command == "study":
+        name = lab.study(args.idea, args.kind, args.preprocessing, args.baseline)
+        return f"{name} ready. Run dskit context in {lab.root / 'studies' / name}"
     if args.command == "finish":
-        return lab.finish(args.experiment, args.decision, args.finding, args.next)
+        return lab.finish(
+            args.study, args.decision, args.finding, args.next, args.result
+        )
     if args.command == "compare":
         base = lab.checked_score(args.baseline)
         score = lab.checked_score(args.candidate, lab.outcomes[args.baseline])
@@ -125,7 +135,7 @@ def dispatch(args):
         return dict(
             project=lab.project,
             notes=lab.notes,
-            experiments=lab.plans,
+            studies=lab.plans,
             outcomes=lab.outcomes,
         )
     project = lab.project

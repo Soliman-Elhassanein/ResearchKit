@@ -54,13 +54,14 @@ class ResearchWorkflow(unittest.TestCase):
 
     def plan(self, *extra):
         self.run_cli(
-            "experiment", "IDEA-001", "--kind", "eda", "--preprocessing", "none", *extra
+            "study", "IDEA-001", "--kind", "eda", "--preprocessing", "none", *extra
         )
 
     def finish(self, name, error=False, decision="inconclusive"):
         return self.run_cli(
             "finish",
             name,
+            *(["--result", "EXP-001"] if decision != "failed" else []),
             "--decision",
             decision,
             "--finding",
@@ -70,8 +71,8 @@ class ResearchWorkflow(unittest.TestCase):
             error=error,
         )
 
-    def complete(self, name, score, split="all"):
-        folder = self.root / "experiments" / name
+    def complete(self, name, score, split="all", second=None):
+        folder = self.root / "studies" / name
 
         def ds(*args):
             return subprocess.check_output(["dskit", *args], cwd=folder, text=True)
@@ -92,24 +93,50 @@ class ResearchWorkflow(unittest.TestCase):
             "Three rows",
             "No missing rows",
         )
-        (folder / "run.py").write_text(
-            'import json, pathlib\npathlib.Path("results.json").write_text(json.dumps(json.loads(pathlib.Path("config.json").read_text())))\n'
-        )
-        result = dict(
-            dataset="fixture-1",
-            split=split,
-            metric="error",
-            score=score,
-            preprocessing="none",
-            environment="Python stdlib",
-        )
-        (folder / "config.json").write_text(json.dumps(result))
-        subprocess.run([sys.executable, "run.py"], cwd=folder, check=True)
-        ds("artifact", "results.json", "--kind", "result", "--source", "run.py")
+        trials = [("Mean", score)]
+        if second is not None:
+            trials.append(("Median", second))
+        for i, (title, score) in enumerate(trials, 1):
+            trial = f"EXP-{i:03}"
+            self.run_cli("experiment", name, title)
+            run = folder / f"experiments/{trial}"
+            (run / "run.py").write_text(
+                'import json, pathlib\npathlib.Path("results.json").write_text(json.dumps(json.loads(pathlib.Path("config.json").read_text())))\n'
+            )
+            result = dict(
+                dataset="fixture-1",
+                split=split,
+                metric="error",
+                score=score,
+                preprocessing="none",
+                environment="Python stdlib",
+            )
+            (run / "config.json").write_text(json.dumps(result))
+            subprocess.run([sys.executable, "run.py"], cwd=run, check=True)
+            ds(
+                "artifact",
+                f"experiments/{trial}/results.json",
+                "--kind",
+                "result",
+                "--source",
+                "run.py",
+            )
+            registry = study / "experiments/registry.md"
+            registry.write_text(
+                registry.read_text()
+                .replace("| Planned |", "| Completed |")
+                .replace("[TODO]", "error")
+                .replace("Not run", str(score))
+            )
+            (study / f"experiments/{trial}.md").write_text(
+                f"{title}, error {score} on fixture-1. See ART-{i:03}."
+            )
         ds("step", "8", "--reason", "Review score")
         fill(
             Path(json.loads(ds("status", "--json"))["current_step"]["path"]),
-            "ART-001",
+            "EXP-001 ART-001"
+            if second is None
+            else "EXP-001 ART-001 vs EXP-002 ART-002",
             "Tiny sample",
         )
         checks = study / "work/checks.md"
@@ -119,7 +146,7 @@ class ResearchWorkflow(unittest.TestCase):
         plan.write_text(plan.read_text().replace("| Ready |", "| Done |"))
         fill(plan, "Estimate center", "ART-001")
         ds("handoff", "--summary", "Three rows", "--next", "Gather data")
-        return folder
+        return run
 
     def test_memory_without_scoring(self):
         Path("AGENTS.md").write_text("Existing instructions")
@@ -136,7 +163,7 @@ class ResearchWorkflow(unittest.TestCase):
             self.assertIn(
                 "Install dskit",
                 self.run_cli(
-                    "experiment",
+                    "study",
                     "IDEA-001",
                     "--kind",
                     "eda",
@@ -145,12 +172,12 @@ class ResearchWorkflow(unittest.TestCase):
                     error=True,
                 ),
             )
-        self.assertFalse(any(Path("experiments").iterdir()))
+        self.assertFalse(any(Path("studies").iterdir()))
         self.plan()
-        self.assertIn("validate", self.finish("EXP-001", error=True))
-        self.finish("EXP-001", decision="failed")
-        self.assertIn("open experiment", self.finish("EXP-001", error=True))
-        os.chdir("experiments/EXP-001")
+        self.assertIn("validate", self.finish("STUDY-001", error=True))
+        self.finish("STUDY-001", decision="failed")
+        self.assertIn("open study", self.finish("STUDY-001", error=True))
+        os.chdir("studies/STUDY-001")
         self.assertIn("failed", self.run_cli("status"))
         self.assertIn("attempted", self.run_cli("status"))
         self.assertEqual(
@@ -160,19 +187,71 @@ class ResearchWorkflow(unittest.TestCase):
     def test_compare_and_detect_changes(self):
         self.start()
         self.plan()
-        folder = self.complete("EXP-001", 2)
-        self.finish("EXP-001")
-        self.plan("--baseline", "EXP-001")
-        self.complete("EXP-002", 1)
-        self.finish("EXP-002")
-        self.assertIn("delta -1", self.run_cli("compare", "EXP-001", "EXP-002"))
+        folder = self.complete("STUDY-001", 2)
+        self.finish("STUDY-001")
+        self.plan("--baseline", "STUDY-001")
+        self.complete("STUDY-002", 1)
+        self.finish("STUDY-002")
+        self.assertIn("delta -1", self.run_cli("compare", "STUDY-001", "STUDY-002"))
         self.plan()
-        self.complete("EXP-003", 0, split="other")
-        self.finish("EXP-003")
+        self.complete("STUDY-003", 0, split="other")
+        self.finish("STUDY-003")
         self.assertIn(
-            "split", self.run_cli("compare", "EXP-001", "EXP-003", error=True)
+            "split", self.run_cli("compare", "STUDY-001", "STUDY-003", error=True)
         )
         (folder / "run.py").write_text("changed")
         self.assertIn(
-            "changed", self.run_cli("compare", "EXP-001", "EXP-002", error=True)
+            "changed", self.run_cli("compare", "STUDY-001", "STUDY-002", error=True)
         )
+
+    def test_trials_share_one_study(self):
+        self.start()
+        self.plan()
+        folder = Path("studies/STUDY-001")
+        self.complete("STUDY-001", 16, second=0)
+        self.run_cli(
+            "finish",
+            "STUDY-001",
+            "--result",
+            "EXP-002",
+            "--decision",
+            "supported",
+            "--finding",
+            "Smaller error",
+            "--next",
+            "Verify",
+        )
+        outcome = json.loads(self.run_cli("show", "STUDY-001"))["outcome"]
+        self.assertEqual(outcome["result"], "EXP-002")
+        self.assertEqual(outcome["score"], 0)
+        self.assertEqual(len(list(self.root.rglob("STATE.json"))), 1)
+        records = list(folder.glob(".dskit/studies/*/experiments/EXP-*.md"))
+        self.assertEqual(len(records), 2)
+        for number in [1, 2]:
+            run = folder / f"experiments/EXP-{number:03}"
+            self.assertTrue((run / "run.py").exists())
+            self.assertFalse((run / ".dskit").exists())
+        self.assertEqual(
+            list(json.loads(self.run_cli("status", "--json"))["studies"]), ["STUDY-001"]
+        )
+
+    def test_invalid_result_and_closed_study(self):
+        self.start()
+        self.plan()
+        self.complete("STUDY-001", 1)
+        msg = self.run_cli(
+            "finish",
+            "STUDY-001",
+            "--result",
+            "EXP-099",
+            "--decision",
+            "supported",
+            "--finding",
+            "test",
+            "--next",
+            "verify",
+            error=True,
+        )
+        self.assertIn("not a completed", msg)
+        self.finish("STUDY-001")
+        self.run_cli("experiment", "STUDY-001", "Later", error=True)

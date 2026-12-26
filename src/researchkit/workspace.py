@@ -52,13 +52,13 @@ def initialize(root, objective, metric, direction, protocol):
     agents = root / "AGENTS.md"
     if not agents.exists():
         agents.write_text(
-            "# Research workspace\n\nFor research requests follow .agents/skills/rkit-research/SKILL.md. Handle all commands and records for the user. Inside experiments follow each .dskit/AGENT_GUIDE.md.\n",
+            "# Research workspace\n\nFor research requests follow .agents/skills/rkit-research/SKILL.md. Handle all commands and records for the user. Inside studies follow each .dskit/AGENT_GUIDE.md.\n",
             encoding="utf-8",
         )
     write(
         meta / "project.json",
         dict(
-            schema=1,
+            schema=2,
             objective=objective,
             metric=metric,
             direction=direction,
@@ -67,7 +67,7 @@ def initialize(root, objective, metric, direction, protocol):
         ),
     )
     ignore = root / ".gitignore"
-    rules = ["/data/", "/experiments/*/outputs/", "/.venv/", "__pycache__/"]
+    rules = ["/data/", "/studies/*/experiments/*/outputs/", "/.venv/", "__pycache__/"]
     existing = ignore.read_text().splitlines() if ignore.exists() else []
     with ignore.open("a") as file:
         file.write("\n" + "\n".join(r for r in rules if r not in existing) + "\n")
@@ -85,8 +85,12 @@ def next_id(prefix, known):
     return f"{prefix}-{1 + max((int(i.split('-')[1]) for i in known if i.startswith(prefix + '-')), default=0):03d}"
 
 
-def fingerprints(folder):
-    files = ["spec.json", "run.py", "config.json", "results.json"]
+def fingerprints(folder, trial=None):
+    prefix = f"experiments/{trial}/" if trial else ""
+    files = [
+        "spec.json",
+        *(prefix + n for n in ("run.py", "config.json", "results.json")),
+    ]
     return {
         name: hashlib.sha256((folder / name).read_bytes()).hexdigest() for name in files
     }
@@ -102,8 +106,14 @@ class Lab:
             p.parent.name: read(p)
             for p in sorted(root.glob("experiments/EXP-*/spec.json"))
         }
+        self.plans.update(
+            {
+                p.parent.name: read(p)
+                for p in sorted(root.glob("studies/STUDY-*/spec.json"))
+            }
+        )
         self.outcomes = {
-            p.stem: read(p) for p in sorted(self.meta.glob("outcomes/EXP-*.json"))
+            p.stem: read(p) for p in sorted(self.meta.glob("outcomes/*.json"))
         }
 
     def note(self, prefix, **values):
@@ -113,13 +123,23 @@ class Lab:
         )
         return name
 
-    def experiment(self, idea, kind, preprocessing, baseline):
+    def directory(self, name):
+        if name not in self.plans:
+            raise ValueError(f"Unknown study {name}")
+        # Version 0.1 used a separate study for every top-level EXP.
+        return (
+            self.root
+            / ("studies" if name.startswith("STUDY-") else "experiments")
+            / name
+        )
+
+    def study(self, idea, kind, preprocessing, baseline):
         if idea not in self.notes or not idea.startswith("IDEA-"):
             raise ValueError("Choose a recorded IDEA ID")
         if baseline:
             self.checked_score(baseline)
-        name = next_id("EXP", self.plans)
-        parent = self.root / "experiments"
+        name = next_id("STUDY", self.plans)
+        parent = self.root / "studies"
         parent.mkdir(exist_ok=True)
         destination = parent / name
         if destination.exists():
@@ -143,15 +163,28 @@ class Lab:
                     project=self.project,
                 ),
             )
-            write(folder / "config.json", {"seed": 42})
-            shutil.copyfile(Path(__file__).with_name("starter.py"), folder / "run.py")
             folder.rename(destination)
         return name
 
-    def finish(self, name, decision, finding, next_action):
+    def experiment(self, name, title):
+        folder = self.directory(name)
+        if name in self.outcomes or not name.startswith("STUDY-"):
+            raise ValueError("Choose an open STUDY ID")
+        spec = self.plans[name]
+        dskit.inspect(folder, spec["kind"], spec["study"])
+        dskit.call(folder, "experiment", title)
+        status = dskit.inspect(folder, spec["kind"], spec["study"])
+        trial = status["continuity"]["latest_experiment"]
+        dest = folder / "experiments" / trial
+        dest.mkdir(parents=True)
+        write(dest / "config.json", {"seed": 42, "title": title})
+        shutil.copyfile(Path(__file__).with_name("starter.py"), dest / "run.py")
+        return dest
+
+    def finish(self, name, decision, finding, next_action, trial=None):
         if name not in self.plans or name in self.outcomes:
-            raise ValueError("Choose an open experiment")
-        folder = self.root / "experiments" / name
+            raise ValueError("Choose an open study")
+        folder = self.directory(name)
         spec = self.plans[name]
         outcome = dict(
             id=name, decision=decision, finding=finding, next=next_action, created=now()
@@ -159,8 +192,19 @@ class Lab:
         if decision != "failed":
             if self.project != spec["project"]:
                 raise ValueError("Research protocol changed since planning")
-            dskit.verify(folder, spec)
-            results = read(folder / "results.json")
+            dskit.verify(folder, spec, trial)
+            run = folder
+            if name.startswith("STUDY-"):
+                if not trial and not self.project["metric"]:
+                    write(self.meta / "outcomes" / f"{name}.json", outcome)
+                    return name
+                if not trial or not trial.startswith("EXP-") or not trial[4:].isdigit():
+                    raise ValueError("Select the study result with --result EXP-NNN")
+                run = folder / "experiments" / trial
+                outcome["result"] = trial
+            elif trial:
+                raise ValueError("Legacy experiments have their own result")
+            results = read(run / "results.json")
             score = results.get("score")
             if self.project["metric"] and (
                 type(score) not in (int, float)
@@ -173,7 +217,7 @@ class Lab:
                     raise ValueError(f"Missing result detail: {key}")
             outcome.update(
                 score=score if self.project["metric"] else None,
-                files=fingerprints(folder),
+                files=fingerprints(folder, trial),
                 dataset=results["dataset"],
                 split=results["split"],
             )
@@ -186,13 +230,13 @@ class Lab:
         record = self.outcomes.get(name)
         if not record or record.get("score") is None:
             raise ValueError(f"{name} lacks a validated result")
-        folder = self.root / "experiments" / name
+        folder = self.directory(name)
         if (
             self.plans[name]["project"] != self.project
-            or fingerprints(folder) != record["files"]
+            or fingerprints(folder, record.get("result")) != record["files"]
         ):
             raise ValueError(f"{name} files or protocol changed since recording")
-        dskit.verify(folder, self.plans[name])
+        dskit.verify(folder, self.plans[name], record.get("result"))
         if against and any(record[key] != against[key] for key in ("dataset", "split")):
             raise ValueError("Different dataset or split. Scores cannot be compared.")
         return record["score"]
