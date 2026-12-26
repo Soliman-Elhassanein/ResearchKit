@@ -1,8 +1,6 @@
 """One research question per Git workspace. Each recorded decision gets a new file."""
 
-import hashlib
 import json
-import math
 import re
 import shutil
 import subprocess
@@ -23,7 +21,7 @@ def write(path, value):
 def read(path):
     value = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict):
-        raise ValueError(f"Expected a JSON object in {path}")
+        raise TypeError(f"Expected a JSON object in {path}")
     return value
 
 
@@ -31,9 +29,7 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
-def initialize(root, objective, metric, direction, protocol):
-    if bool(metric) != bool(direction):
-        raise ValueError("Specify both metric and direction or omit both")
+def initialize(root, objective, protocol):
     if any(
         (p / ".researchkit/project.json").exists()
         or (p / ".dskit/config.json").exists()
@@ -45,7 +41,10 @@ def initialize(root, objective, metric, direction, protocol):
     if meta.exists() or skill.exists() or (root / ".dskit").exists():
         raise ValueError("Use a fresh research root outside individual studies")
     if subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"], cwd=root, capture_output=True
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=root,
+        capture_output=True,
+        check=False,
     ).returncode:
         subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
     (root / "references").mkdir(exist_ok=True)
@@ -59,17 +58,15 @@ def initialize(root, objective, metric, direction, protocol):
         )
     write(
         meta / "project.json",
-        dict(
-            schema=2,
-            objective=objective,
-            metric=metric,
-            direction=direction,
-            protocol=protocol,
-            created=now(),
-        ),
+        {
+            "schema": 3,
+            "objective": objective,
+            "protocol": protocol,
+            "created": now(),
+        },
     )
     ignore = root / ".gitignore"
-    rules = ["/data/", "/studies/*/experiments/*/outputs/", "/.venv/", "__pycache__/"]
+    rules = ["/data/", "/.venv/", "__pycache__/"]
     existing = ignore.read_text().splitlines() if ignore.exists() else []
     with ignore.open("a") as file:
         file.write("\n" + "\n".join(r for r in rules if r not in existing) + "\n")
@@ -85,17 +82,6 @@ def locate():
 
 def next_id(prefix, known):
     return f"{prefix}-{1 + max((int(i.split('-')[1]) for i in known if i.startswith(prefix + '-')), default=0):03d}"
-
-
-def fingerprints(folder, trial=None):
-    prefix = f"experiments/{trial}/" if trial else ""
-    files = [
-        "spec.json",
-        *(prefix + n for n in ("run.py", "config.json", "results.json")),
-    ]
-    return {
-        name: hashlib.sha256((folder / name).read_bytes()).hexdigest() for name in files
-    }
 
 
 class Lab:
@@ -176,11 +162,16 @@ class Lab:
             / name
         )
 
-    def study(self, idea, kind, preprocessing, baseline):
+    def study(self, idea, kind, preprocessing, baseline, metric, direction, protocol):
+        if bool(metric) != bool(direction):
+            raise ValueError("Supply --metric and --direction together")
+        protocol = protocol or self.project.get("protocol")
         if idea not in self.notes or not idea.startswith("IDEA-"):
             raise ValueError("Choose a recorded IDEA ID")
         if baseline:
             self.checked_score(baseline)
+            if (metric, direction, protocol) != self.criteria(baseline):
+                raise ValueError("Different metric, direction or protocol")
         name = next_id("STUDY", self.plans)
         parent = self.root / "studies"
         parent.mkdir(exist_ok=True)
@@ -191,24 +182,27 @@ class Lab:
         with tempfile.TemporaryDirectory(dir=parent) as temp:
             folder = Path(temp) / name
             folder.mkdir()
-            study = dskit.create(folder, hypothesis, kind)
+            study = dskit.create(folder, hypothesis, kind, metric, direction)
             write(
                 folder / "spec.json",
-                dict(
-                    id=name,
-                    created=now(),
-                    idea=idea,
-                    hypothesis=hypothesis,
-                    reasoning={
+                {
+                    "id": name,
+                    "created": now(),
+                    "idea": idea,
+                    "hypothesis": hypothesis,
+                    "reasoning": {
                         key: self.notes[idea].get(key)
                         for key in ("sources", "why", "feasibility")
                     },
-                    kind=kind,
-                    study=study,
-                    baseline=baseline,
-                    preprocessing=preprocessing,
-                    project=self.project,
-                ),
+                    "kind": kind,
+                    "study": study,
+                    "baseline": baseline,
+                    "metric": metric,
+                    "direction": direction,
+                    "protocol": protocol,
+                    "preprocessing": preprocessing,
+                    "project": self.project,
+                },
             )
             folder.rename(destination)
         return name
@@ -217,59 +211,35 @@ class Lab:
         folder = self.directory(name)
         if name in self.outcomes or not name.startswith("STUDY-"):
             raise ValueError("Choose an open STUDY ID")
+        return dskit.experiment(folder, self.plans[name], title)
+
+    def criteria(self, name):
         spec = self.plans[name]
-        dskit.inspect(folder, spec["kind"], spec["study"])
-        dskit.call(folder, "experiment", title)
-        status = dskit.inspect(folder, spec["kind"], spec["study"])
-        trial = status["continuity"]["latest_experiment"]
-        dest = folder / "experiments" / trial
-        dest.mkdir(parents=True)
-        write(dest / "config.json", {"seed": 42, "title": title})
-        shutil.copyfile(Path(__file__).with_name("starter.py"), dest / "run.py")
-        return dest
+        return tuple(spec.get(key) for key in ("metric", "direction", "protocol"))
 
     def finish(self, name, decision, finding, next_action, trial=None):
         if name not in self.plans or name in self.outcomes:
             raise ValueError("Choose an open study")
-        folder = self.directory(name)
         spec = self.plans[name]
-        outcome = dict(
-            id=name, decision=decision, finding=finding, next=next_action, created=now()
-        )
+        outcome = {
+            "id": name,
+            "decision": decision,
+            "finding": finding,
+            "next": next_action,
+            "created": now(),
+        }
         if decision != "failed":
+            if "metric" not in spec and spec["project"].get("metric"):
+                raise ValueError("Start a new scored study to verify an older result")
             if self.project != spec["project"]:
-                raise ValueError("Research protocol changed since planning")
-            dskit.verify(folder, spec, trial)
-            run = folder
-            if name.startswith("STUDY-"):
-                if not trial and not self.project["metric"]:
-                    write(self.meta / "outcomes" / f"{name}.json", outcome)
-                    return name
-                if not trial or not trial.startswith("EXP-") or not trial[4:].isdigit():
-                    raise ValueError("Select the study result with --result EXP-NNN")
-                run = folder / "experiments" / trial
-                outcome["result"] = trial
-            elif trial:
-                raise ValueError("Legacy experiments have their own result")
-            results = read(run / "results.json")
-            score = results.get("score")
-            if self.project["metric"] and (
-                type(score) not in (int, float)
-                or not math.isfinite(score)
-                or results["metric"] != self.project["metric"]
-            ):
-                raise ValueError("Expected a finite score for the planned metric")
-            for key in ("preprocessing", "dataset", "split", "environment"):
-                if not isinstance(results.get(key), str) or not results[key].strip():
-                    raise ValueError(f"Missing result detail: {key}")
-            outcome.update(
-                score=score if self.project["metric"] else None,
-                files=fingerprints(folder, trial),
-                dataset=results["dataset"],
-                split=results["split"],
-            )
-            if spec["baseline"]:
-                outcome["delta"] = score - self.checked_score(spec["baseline"], results)
+                raise ValueError("Research plan changed since planning")
+            summary = dskit.verify(self.directory(name), spec, trial)
+            if summary:
+                outcome.update(summary, result=trial, protocol=spec.get("protocol"))
+                if spec["baseline"]:
+                    outcome["delta"] = summary["score"] - self.checked_score(
+                        spec["baseline"], outcome
+                    )
         write(self.meta / "outcomes" / f"{name}.json", outcome)
         return name
 
@@ -277,13 +247,24 @@ class Lab:
         record = self.outcomes.get(name)
         if not record or record.get("score") is None:
             raise ValueError(f"{name} lacks a validated result")
-        folder = self.directory(name)
+        spec = self.plans[name]
+        if "metric" not in spec:
+            raise ValueError("Start a new scored study to compare an older result")
+        current = dskit.verify(self.directory(name), spec, record["result"])
         if (
-            self.plans[name]["project"] != self.project
-            or fingerprints(folder, record.get("result")) != record["files"]
+            self.project != spec["project"]
+            or spec.get("protocol") != record.get("protocol")
+            or any(record.get(key) != value for key, value in current.items())
         ):
             raise ValueError(f"{name} files or protocol changed since recording")
-        dskit.verify(folder, self.plans[name], record.get("result"))
-        if against and any(record[key] != against[key] for key in ("dataset", "split")):
-            raise ValueError("Different dataset or split. Scores cannot be compared.")
+        if against:
+            if any(
+                record.get(key) != against.get(key)
+                for key in ("metric", "direction", "protocol")
+            ):
+                raise ValueError("Different metric, direction or protocol")
+            if any(record[key] != against[key] for key in ("dataset", "split")):
+                raise ValueError(
+                    "Different dataset or split. Scores cannot be compared."
+                )
         return record["score"]

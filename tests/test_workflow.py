@@ -35,14 +35,12 @@ class ResearchWorkflow(unittest.TestCase):
         self.run_cli(
             "init",
             "Compare errors",
-            "--metric",
-            "error",
-            "--direction",
-            "min",
             "--protocol",
             "Identical 3 rows",
         )
         self.run_cli(
+            "reference",
+            "--kind",
             "paper",
             "Synthetic source",
             "--source",
@@ -54,7 +52,17 @@ class ResearchWorkflow(unittest.TestCase):
 
     def plan(self, *extra):
         self.run_cli(
-            "study", "IDEA-001", "--kind", "eda", "--preprocessing", "none", *extra
+            "study",
+            "IDEA-001",
+            "--kind",
+            "eda",
+            "--preprocessing",
+            "none",
+            "--metric",
+            "error",
+            "--direction",
+            "min",
+            *extra,
         )
 
     def finish(self, name, error=False, decision="inconclusive"):
@@ -71,7 +79,7 @@ class ResearchWorkflow(unittest.TestCase):
             error=error,
         )
 
-    def complete(self, name, score, split="all", second=None):
+    def complete(self, name, initial_score, split="all", second=None):
         folder = self.root / "studies" / name
 
         def ds(*args):
@@ -93,7 +101,7 @@ class ResearchWorkflow(unittest.TestCase):
             "Three rows",
             "No missing rows",
         )
-        trials = [("Mean", score)]
+        trials = [("Mean", initial_score)]
         if second is not None:
             trials.append(("Median", second))
         for i, (title, score) in enumerate(trials, 1):
@@ -103,14 +111,14 @@ class ResearchWorkflow(unittest.TestCase):
             (run / "run.py").write_text(
                 'import json, pathlib\npathlib.Path("results.json").write_text(json.dumps(json.loads(pathlib.Path("config.json").read_text())))\n'
             )
-            result = dict(
-                dataset="fixture-1",
-                split=split,
-                metric="error",
-                score=score,
-                preprocessing="none",
-                environment="Python stdlib",
-            )
+            result = {
+                "dataset": "fixture-1",
+                "split": split,
+                "metric": "error",
+                "score": score,
+                "preprocessing": "none",
+                "environment": "Python stdlib",
+            }
             (run / "config.json").write_text(json.dumps(result))
             subprocess.run([sys.executable, "run.py"], cwd=run, check=True)
             ds(
@@ -325,8 +333,52 @@ class ResearchWorkflow(unittest.TestCase):
         )
         self.assertEqual(
             self.run_cli(
-                "paper", "Second", "--source", "second.md", "--note", "fixture"
+                "reference",
+                "--kind",
+                "paper",
+                "Second",
+                "--source",
+                "second.md",
+                "--note",
+                "fixture",
             ),
             "PAPER-002",
         )
         self.assertTrue(legacy.exists())
+
+    def test_study_scoped_metrics(self):
+        self.run_cli("init", "Delivery times")
+        self.run_cli("idea", "Estimate center")
+        self.plan()
+        self.complete("STUDY-001", 2)
+        self.finish("STUDY-001")
+        self.plan("--direction", "max")
+        self.complete("STUDY-002", 1)
+        self.finish("STUDY-002")
+        self.assertIn(
+            "direction", self.run_cli("compare", "STUDY-001", "STUDY-002", error=True)
+        )
+        study = ["study", "IDEA-001", "--kind", "eda", "--preprocessing", "none"]
+        self.assertIn("together", self.run_cli(*study, "--metric", "mae", error=True))
+        self.run_cli(*study, "--metric", "mae", "--direction", "min")
+        self.run_cli(*study)
+        state = json.loads(self.run_cli("status", "--json"))
+        self.assertNotIn("metric", state["project"])
+        self.assertIsNone(state["project"]["protocol"])
+        self.assertEqual(state["studies"]["STUDY-003"]["metric"], "mae")
+        self.assertIsNone(state["studies"]["STUDY-004"]["metric"])
+        self.assertIn(
+            "protocol",
+            self.run_cli(
+                *study,
+                "--metric",
+                "error",
+                "--direction",
+                "min",
+                "--protocol",
+                "different",
+                "--baseline",
+                "STUDY-001",
+                error=True,
+            ),
+        )

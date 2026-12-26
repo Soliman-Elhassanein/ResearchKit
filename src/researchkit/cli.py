@@ -21,7 +21,7 @@ def parser():
     p = argparse.ArgumentParser(
         prog="rkit", description="Coordinate research across DataScienceKit studies."
     )
-    p.add_argument("--version", action="version", version="rkit 0.3.0")
+    p.add_argument("--version", action="version", version="rkit 0.4.0")
     commands = p.add_subparsers(dest="command", required=True)
     commands.add_parser(
         "guide",
@@ -31,31 +31,19 @@ def parser():
         "init", help="Define a research question and comparison protocol"
     )
     init.add_argument("objective", type=text)
-    init.add_argument("--metric", type=text)
-    init.add_argument("--direction", choices=["min", "max"])
-    init.add_argument("--protocol", required=True, type=text)
-    for command, help_text in (
-        ("paper", "Record a paper"),
-        ("reference", "Record documentation, data, code or another source"),
-    ):
-        ref = commands.add_parser(command, help=help_text)
-        ref.add_argument("title", type=text)
-        ref.add_argument(
-            "--source", type=text, required=True, help="URL, DOI or file path"
-        )
-        ref.add_argument(
-            "--note", type=text, required=True, help="Claim, context and limitations"
-        )
-        ref.add_argument(
-            "--locator", type=text, help="Page, table, section or code revision"
-        )
-        ref.add_argument("--tag", action="append", type=tag, default=[])
-        if command == "paper":
-            ref.add_argument(
-                "--read", choices=["abstract", "full", "code"], default="abstract"
-            )
-        else:
-            ref.add_argument("--kind", type=text, default="other")
+    init.add_argument("--protocol", type=text, help="Optional default for studies")
+    ref = commands.add_parser(
+        "reference", help="Record a paper, dataset, code or other source"
+    )
+    ref.add_argument("title", type=text)
+    ref.add_argument("--source", type=text, required=True)
+    ref.add_argument("--note", type=text, required=True)
+    ref.add_argument("--kind", type=text, default="other")
+    ref.add_argument(
+        "--read", choices=["abstract", "full", "code"], help="Reading depth for papers"
+    )
+    ref.add_argument("--locator", type=text)
+    ref.add_argument("--tag", action="append", type=tag, default=[])
     refs = commands.add_parser(
         "refs", help="List references matching all supplied tags"
     )
@@ -88,6 +76,9 @@ def parser():
         "study", help="Create an isolated dskit study from an idea"
     )
     study.add_argument("idea")
+    study.add_argument("--metric", type=text)
+    study.add_argument("--direction", choices=["min", "max"])
+    study.add_argument("--protocol", type=text)
     study.add_argument(
         "--kind", choices=["eda", "statistical", "predictive", "full"], required=True
     )
@@ -135,14 +126,18 @@ def dispatch(args):
             encoding="utf-8"
         )
     if args.command == "init":
-        initialize(
-            Path.cwd(), args.objective, args.metric, args.direction, args.protocol
-        )
+        initialize(Path.cwd(), args.objective, args.protocol)
         return "Research workspace ready. Add an idea with rkit idea."
     lab = Lab(locate())
-    if args.command in ("paper", "reference"):
-        paper = args.command == "paper"
-        fields = {"kind": "paper", "read": args.read} if paper else {"kind": args.kind}
+    if args.command == "reference":
+        paper = args.kind.casefold() == "paper"
+        if args.read and not paper:
+            raise ValueError("--read requires --kind paper")
+        fields = (
+            {"kind": "paper", "read": args.read or "abstract"}
+            if paper
+            else {"kind": args.kind}
+        )
         return lab.note(
             "PAPER" if paper else "REF",
             title=args.title,
@@ -184,7 +179,15 @@ def dispatch(args):
     if args.command == "experiment":
         return str(lab.experiment(args.study, args.title))
     if args.command == "study":
-        name = lab.study(args.idea, args.kind, args.preprocessing, args.baseline)
+        name = lab.study(
+            args.idea,
+            args.kind,
+            args.preprocessing,
+            args.baseline,
+            args.metric,
+            args.direction,
+            args.protocol,
+        )
         return f"{name} ready. Run dskit context in {lab.root / 'studies' / name}"
     if args.command == "finish":
         return lab.finish(
@@ -194,26 +197,21 @@ def dispatch(args):
         base = lab.checked_score(args.baseline)
         score = lab.checked_score(args.candidate, lab.outcomes[args.baseline])
         delta = score - base
-        return f"{lab.project['metric']} ({lab.project['direction']}) {args.baseline} {base:g} → {args.candidate} {score:g} | delta {delta:+g}"
+        metric, direction, _ = lab.criteria(args.baseline)
+        return f"{metric} ({direction}) {args.baseline} {base:g} → {args.candidate} {score:g} | delta {delta:+g}"
     if args.command == "show":
         return lab.describe(args.id)
     if args.json:
-        return dict(
-            project=lab.project,
-            notes=lab.notes,
-            studies=lab.plans,
-            outcomes=lab.outcomes,
-        )
+        return {
+            "project": lab.project,
+            "notes": lab.notes,
+            "studies": lab.plans,
+            "outcomes": lab.outcomes,
+        }
     project = lab.project
-    lines = [
-        project["objective"],
-        (
-            f"{project['metric']} ({project['direction']}) · "
-            if project["metric"]
-            else ""
-        )
-        + project["protocol"],
-    ]
+    lines = [project["objective"]]
+    if project.get("protocol"):
+        lines.append(project["protocol"])
     for name, note in lab.notes.items():
         if "title" in note:
             lines.append(f"{name}  {note['title']}")
@@ -232,6 +230,8 @@ def dispatch(args):
     for name, plan in lab.plans.items():
         result = lab.outcomes.get(name, {})
         fields = [name, plan["idea"], result.get("decision", "open")]
+        if plan.get("metric"):
+            fields.append(f"{plan['metric']} ({plan['direction']})")
         if result.get("score") is not None:
             fields.append(str(result["score"]))
         fields.append(result.get("finding", ""))

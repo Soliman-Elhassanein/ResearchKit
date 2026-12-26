@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "researchkit-cli"
-version = "0.3.0"
+version = "0.4.0"
 description = "File-based research memory and experiment coordination for DataScienceKit"
 license = "MIT"
 readme = "README.md"

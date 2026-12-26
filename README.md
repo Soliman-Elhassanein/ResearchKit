@@ -34,7 +34,7 @@ uv tool install git+https://github.com/Soliman-Elhassanein/DataScienceKit.git
 uv tool install git+https://github.com/Soliman-Elhassanein/ResearchKit.git
 ```
 
-Use DataScienceKit 1.0.0rc1 or compatible. Set RKIT_DSKIT to its executable
+Use DataScienceKit 1.0.0rc2 or compatible. Set RKIT_DSKIT to its executable
 if it is outside PATH. New projects receive the [agent skill](src/researchkit/skills/rkit-research/SKILL.md)
 and an AGENTS.md if absent. Existing instructions are preserved.
 Agents without skill discovery can read `rkit guide`.
@@ -56,7 +56,7 @@ rkit show IDEA-001
 rkit show REF-001
 ```
 
-Use `rkit paper` for academic sources with `--read abstract|full|code`.
+Use `rkit reference --kind paper` for academic sources with `--read abstract|full|code`.
 Repeat `--from` for multiple sources. Use `rkit tag PAPER-001 sales coverage`
 to tag existing records. Tag filters match all requested tags, ignoring case.
 Showing an idea expands its sources. Showing a reference lists the ideas
@@ -90,21 +90,20 @@ studies/
 ```
 
 Change a model, parameter or feature within the same study. Start a new
-study for a distinct hypothesis requiring its own evaluation. Use a new
-workspace when changing the project's comparison protocol.
+study for a distinct hypothesis requiring its own evaluation. Set --protocol on a study to override the optional project default.
+Each scored study has its own metric and direction.
 
 ### Commands the agent uses
 
 ```sh
-rkit init "Estimate typical delivery time" --protocol "Five fixed observations, reference 10 minutes" --metric absolute_error --direction min
+rkit init "Estimate typical delivery time"
 rkit idea "The median is closer to the reference than the mean"
-rkit study IDEA-001 --kind eda --preprocessing "Keep all observations in minutes"
+rkit study IDEA-001 --kind eda --preprocessing "Keep all observations in minutes" --protocol "Five fixed observations, reference 10 minutes" --metric absolute_error --direction min
 rkit experiment STUDY-001 "Arithmetic mean"
 rkit experiment STUDY-001 "Median"
 ```
 
-Each experiment command asks DataScienceKit to allocate a trial and creates
-its runnable scaffold. The agent implements the analysis, runs it from the
+DataScienceKit allocates each trial and creates run.py and config.json. The agent implements the analysis, runs it from the
 trial directory and completes DataScienceKit's records. One evaluation covers
 both attempts. Only after checking the evidence does the agent close the study.
 
@@ -122,22 +121,24 @@ scored studies. Compare individual trials inside DataScienceKit's evaluation.
 Scored findings require a completed trial, a finite score and the planned
 metric. The selected results.json also records actual preprocessing, dataset
 fingerprint, split and environment. ResearchKit calls DataScienceKit's CLI
-for final validation and reads the trial status from its registry. A study
+for final validation and requests the completed trial summary with
+`dskit result EXP-001 --json`. A study
 without a metric can close without selecting a trial. Failed studies keep
 their findings without a score.
 
-Comparison rechecks validation, hashes of the plan and selected trial files,
-and matching dataset and split identifiers. A delta is candidate minus
+Comparison rechecks validation and the trial fingerprints returned by
+DataScienceKit. Metric, direction, protocol, dataset and split must match. A delta is candidate minus
 baseline. Review comparability and preserve input snapshots, shared code
 and environment locks. Hashes cannot recover missing inputs or guarantee
 numerical reproduction. Keep private data out of commits.
 
-## Upgrading from 0.1
+## Upgrading to 0.4
 
-Existing top-level EXP records are treated as individual legacy studies.
-Their paths and IDs remain intact. Use the new study commands for new
-work. In older workspaces, refresh the local skill from `rkit guide` after
-reviewing any local edits. Keep customized agent instructions.
+Upgrade DataScienceKit first. Use `rkit reference --kind paper` for papers.
+Previous notes and findings stay readable. New scoring settings belong on
+`rkit study`. Older scored studies lack a DataScienceKit scoring contract.
+Keep those results as history and rerun in a new scored study for comparisons.
+Review any custom instructions before refreshing local skills from `rkit guide`.
 
 ## Contributing
 

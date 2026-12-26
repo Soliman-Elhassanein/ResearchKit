@@ -13,6 +13,6 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install . git+https://github.com/Soliman-Elhassanein/DataScienceKit.git@a2e68738b02fa5e4ca220e3da2c03685d373407b
+      - run: python -m pip install . git+https://github.com/Soliman-Elhassanein/DataScienceKit.git@0021eeca5ee5a92d9859684b149c452437fccbce
       - run: rkit guide
       - run: python -m unittest discover -s tests -v

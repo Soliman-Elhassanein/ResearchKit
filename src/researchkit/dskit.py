@@ -11,10 +11,12 @@ def call(folder: Path, *args: str, structured=False):
     if structured:
         command.append("--json")
     try:
-        result = subprocess.run(command, cwd=folder, text=True, capture_output=True)
+        result = subprocess.run(
+            command, cwd=folder, text=True, capture_output=True, check=False
+        )
     except FileNotFoundError as exc:
         raise ValueError(
-            "Install dskit 1.0.0rc1 or newer, or set RKIT_DSKIT to its executable."
+            "Install dskit 1.0.0rc2 or newer, or set RKIT_DSKIT to its executable."
         ) from exc
     if result.returncode:
         raise ValueError(
@@ -27,35 +29,46 @@ def call(folder: Path, *args: str, structured=False):
         return data
 
 
-def create(folder, title, kind):
+def create(folder, title, kind, metric, direction):
     call(folder, "init")
-    call(folder, "new", title, "--kind", kind)
-    return inspect(folder, kind)["active_study"]
+    options = ["--metric", metric, "--direction", direction] if metric else []
+    call(folder, "new", title, "--kind", kind, *options)
+    status = call(folder, "status", structured=True)
+    if "direction" not in status:
+        raise ValueError("Upgrade dskit to 1.0.0rc2 or newer")
+    return status["active_study"]
 
 
-def inspect(folder, kind, study=None):
+def inspect(folder, spec):
     status = call(folder, "status", structured=True)
     if (
         Path(status["project_root"]).resolve() != folder.resolve()
-        or status["kind"] != kind
-        or not status["active_study"]
-        or (study and status["active_study"] != study)
+        or status["kind"] != spec["kind"]
+        or status["active_study"] != spec["study"]
+        or any(status.get(key) != spec.get(key) for key in ("metric", "direction"))
     ):
         raise ValueError(
-            "The active dskit project, study or kind differs from the experiment plan."
+            "The active dskit study or scoring plan differs from the research plan."
         )
-    return status
 
 
-def verify(folder, spec, trial=None):
-    status = inspect(folder, spec["kind"], spec["study"])
+def experiment(folder, spec, title):
+    inspect(folder, spec)
+    return call(folder, "experiment", title, structured=True)["directory"]
+
+
+def verify(folder, spec, trial):
+    inspect(folder, spec)
     if call(folder, "validate", "--final", structured=True).get("valid") is not True:
         raise ValueError("DataScienceKit validation failed")
-    if trial:
-        # The CLI reports counts, not individual trial states. Read its public registry.
-        registry = Path(status["continuity"]["experiment_registry"])
-        for line in registry.read_text(encoding="utf-8").splitlines():
-            cells = [part.strip() for part in line.strip("|").split("|")]
-            if len(cells) > 1 and cells[0] == trial and cells[1].lower() == "completed":
-                return
-        raise ValueError(f"{trial} is not a completed DataScienceKit experiment")
+    if not trial:
+        if spec.get("metric"):
+            raise ValueError("Select the study result with --result EXP-NNN")
+        return {}
+    result = call(folder, "result", trial, structured=True)
+    if result["id"] != trial or result["status"] != "completed":
+        raise ValueError("DataScienceKit did not confirm the requested trial")
+    return {
+        key: result[key]
+        for key in ("metric", "direction", "score", "files", "dataset", "split")
+    }

@@ -17,13 +17,12 @@ information changes the question, cost, access or validity of the work.
   `rkit show ID` records. For a recap, answer from evidence without launching
   work. Resume an open study before duplicating it.
 - For a new investigation, use the intended project directory. Run
-  `rkit init "question" --protocol "population, fixed comparison and limits"`.
-  Add `--metric NAME --direction min|max` for scored comparisons.
+  `rkit init "question"`. Add --protocol only if studies share a default.
   Use a separate folder for unrelated questions. Never initialize inside
   a DataScienceKit study or the tool's source checkout.
 - Search existing sources with `rkit refs --tag TOPIC --json` before adding
   a reference. Inspect the source itself and distinguish its claims from local
-  findings. Record a paper with `rkit paper "title" --source URL --read full
+  findings. Record a paper with `rkit reference "title" --kind paper --source URL --read full
   --locator "Table 2" --note "claim and limitations" --tag TOPIC`. Set the
   actual reading depth (abstract, full or code). For datasets, documentation
   and code use `rkit reference` with --kind instead of --read. Prefer a stable
@@ -41,7 +40,8 @@ information changes the question, cost, access or validity of the work.
   `rkit study IDEA-001 --kind eda --preprocessing "shared transformations"`.
   Use statistical for inference, predictive for prediction or full for
   adoption and feedback. Use --baseline STUDY-001 only for comparable scored
-  studies. Start a separate workspace if the research protocol changes.
+  studies. Set --metric NAME --direction min|max on scored studies.
+  Set --protocol on the study when it needs its own evaluation design.
 
 ## Work inside one study
 
@@ -50,18 +50,10 @@ Follow .dskit/AGENT_GUIDE.md from the study directory. Read `dskit status
 one study plan, shared input snapshots, transformations, evaluation protocol
 and split. Record why the comparison matters. Never tune on the final test set.
 
-For each attempt run `rkit experiment STUDY-001 "trial title"`. This calls
-`dskit experiment` once. Use the returned experiment folder for run.py,
-config.json and results.json. Implement and execute run.py from there.
-Record actual preprocessing (including deviations), dataset fingerprint,
-split identifier and environment as strings. Include numeric score and the
-planned metric for scored work. Preserve dependency locks and seeds.
-
-From the study directory, register each result with
-`dskit artifact experiments/EXP-001/results.json --kind result --source EXP-001`.
-Update the trial record and registry in DataScienceKit, including unsuccessful
-attempts. Preserve the code. Verify reruns when feasible. Compare trials
-in the shared evaluation and cite their local EXP IDs. Document uncertainty.
+Use `rkit experiment STUDY-001 "trial title"` once per attempt. It delegates
+creation to DataScienceKit. Follow its study guide for execution, registry
+updates, evidence and verification. Use `dskit result EXP-001 --json` for the
+completed trial summary. Compare trials inside the study evaluation.
 Use a dskit handoff for interrupted work. Leave the study open until the
 requested trials and review are complete.
 
